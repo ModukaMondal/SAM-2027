@@ -1,62 +1,131 @@
-<div align="center">
+# Steam Achievement Manager — 2027.1 fork (7.1.0)
 
-# SAM 2027.1 (7.1.0)
+Steam Achievement Manager (SAM) manages achievements and statistics for Steam
+games. It requires the [Steam client](https://store.steampowered.com/about/),
+a Steam account, and network access. Steam must be running and an account must
+be signed in.
 
-**Portable Steam Achievement & Stats Manager — Modernized 2027 Release**
+This project is **inspired by and enhances**
+[gibbed/SteamAchievementManager](https://github.com/gibbed/SteamAchievementManager)
+by Rick (gibbed), whose original Zlib-licensed codebase is preserved here.
+The 2027 enhancements — hardening, crash fixes, the portable `.\data\` layout,
+the offline test suite, build/test scripts, and release packaging — are
+authored by **Moduka Mondal** and released under the **MIT License**
+(`LICENSE-MIT`). Upstream portions remain under Zlib (`LICENSE.txt`); see
+`THIRD_PARTY_NOTICES.md` for the exact split.
 
-Inspired by and enhancing [`gibbed/SteamAchievementManager`](https://github.com/gibbed/SteamAchievementManager)  
-Enhanced & packaged by **Moduka Mandal**
+The upstream stack (C#, WinForms, `net48`, x86) is kept intact; the fork
+hardens it, fixes crashes, moves all runtime state under `.\data\`, and adds
+an offline test suite.
 
-[![Release](https://img.shields.io/badge/release-v7.1.0-brightgreen)](https://github.com/ModukaMondal/SAM-2027/releases/tag/v7.1.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86%20%28.NET%204.8%29-blue)](https://github.com/ModukaMondal/SAM-2027/releases/tag/v7.1.0)
-[![Upstream License](https://img.shields.io/badge/upstream-Zlib-informational)](https://github.com/ModukaMondal/SAM-2027/blob/main/README.md)
-[![Enhancements License](https://img.shields.io/badge/enhancements-MIT-yellow)](https://github.com/ModukaMondal/SAM-2027/releases/tag/v7.1.0)
+## What changed in 2027.1
 
-[Download Portable ZIP](https://github.com/ModukaMondal/SAM-2027/releases/download/v7.1.0/SAM-2027.1-portable.zip) · [Download Source ZIP](https://github.com/ModukaMondal/SAM-2027/releases/download/v7.1.0/SAM-2027.1-source.zip) · [SHA256SUMS.txt](https://github.com/ModukaMondal/SAM-2027/releases/download/v7.1.0/SHA256SUMS.txt)
+- **No WCF serialization / no first-run config crash.** `data/config.json` is
+  read and written by a small in-house UTF-8 JSON reader/writer in `SAM.Core`
+  (no `DataContractJsonSerializer`, no `System.Runtime.Serialization`
+  dependency). The earlier `System.Runtime.Serialization.DiagnosticUtility`
+  `TypeInitializationException` was caused by `app.config` re-declaring the
+  built-in `System.Windows.Forms.ApplicationConfigurationSection` in
+  `<configSections>`; both `app.config` files are fixed and guarded by tests.
+  `SAM.Picker.exe --smoke-test` and `SAM.Game.exe --smoke-test` run a
+  non-interactive first-run verification (config, configuration system,
+  resources, `./data/`) without dialogs.
+- **Portable state.** Config, logs, and caches live under `.\data\` next to the
+  executable. No registry writes, no `%APPDATA%` scatter, no background
+  services. Mutable JSON/cache files are written atomically; corrupt files are
+  quarantined (`.corrupt-<timestamp>` + `.reason.txt`), never silently
+  overwritten. See [docs/DATA_LAYOUT.md](docs/DATA_LAYOUT.md).
+- **Crash fixes and error handling.** Null/zero Steam interface pointers now
+  produce structured failures instead of access violations or
+  `NullReferenceException`. Steam not running, not signed in, app mismatch,
+  and EResult failures show actionable messages. See
+  [docs/AUDIT_FINDINGS.md](docs/AUDIT_FINDINGS.md).
+- **Stat validation.** Integer/float stat edits are parsed culture-correctly
+  and validated against protected, increment-only, min, max and max-change
+  rules before calling Steam; invalid entries show an inline row error.
+- **Offline/threading fixes.** Game-list download and icon/logo fetching run
+  off the UI thread with timeouts and CDN mirror fallbacks; the picker checks
+  ownership in small UI-thread chunks so it no longer freezes.
+- **Protected achievements stay protected (Steam/publisher limitation).**
+  Achievements marked protected in Steam's stats schema (for example Ghost
+  Recon Breakpoint) are enforced server-side by Steam/publisher. SAM keeps the
+  guard intact - it does not attempt any bypass. Protected rows are tinted dark
+  red, show a tooltip, a "protected: Steam-side" hint next to the filter box and
+  a status-bar explanation when clicked. Lock All / Invert All / Unlock All
+  report toggled and skipped-protected counts in the status bar and write one
+  log line per action; when every visible achievement is protected the status
+  reads e.g. `Unlock All skipped: all 50 visible achievement(s) are protected
+  (Steam/publisher, server-side); nothing changed.` and nothing is toggled.
+  `StoreAchievements` never sends protected rows to Steam. Verified live:
+  `SAM.Game.exe 480` (Spacewar, 5 non-protected achievements) unlocked and
+  locked all 5 through the toolbar and Commit Changes with the state persisting
+  across process restarts; `SAM.Game.exe 2231380` (Ghost Recon Breakpoint,
+  50/50 protected) left all 50 rows unchanged and reported the skip in the
+  status bar and log. This is a Steam/publisher limitation, not a crash.
+- **Commit rollback and pending edits.** Commit Changes records what Steam
+  accepted per achievement and per stat and restores Steam's pending client
+  buffer to the pre-commit values if `SetAchievement`, `SetStatValue` or
+  `StoreStats` fails, so an aborted commit cannot be flushed by a later store.
+  The filter box and locked/unlocked toggles keep unsaved checkbox edits
+  instead of reloading rows from Steam's stored state (an explicit Refresh
+  still discards them).
+- **Quiet artwork loading.** Achievement icons report aggregate progress in the
+  status bar (`Icons: done/total`) and one summary log line per batch instead of
+  a warning per failed icon; a short status summary clears itself. Picker tiles
+  use subtle "Loading..." / "No artwork" placeholders (no raw blank tiles),
+  deprioritize CDN hosts that keep failing, cap tile requests at 10 s, and log
+  one summary line per tile batch.
+- **Methods and compatibility.** Existing `SAM.API` interfaces, callbacks and
+  vtable layouts are unchanged. New enum members are appended only.
+- **Tests.** A dependency-free test exe (`SAM.Tests`) exercises parsers,
+  validation, config/cache atomicity, URL building, error messages and
+  resource loading.
 
-</div>
+Full details and limitations: [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
----
+## Layout
 
-## Highlights & Features
+| Path | Contents |
+| --- | --- |
+| `SAM.API/` | Steam client interop (`steamclient.dll`, ISteam* wrappers) |
+| `SAM.Core/` | New in 2027: config, data layout, parsing, validation, diagnostics (MIT) |
+| `SAM.Game/` | Achievement/stat manager UI |
+| `SAM.Picker/` | Game picker UI |
+| `SAM.Tests/` | New in 2027: offline test runner (MIT) |
+| `docs/` | Building, testing, data layout, audit findings |
+| `build.cmd`, `test.cmd` | One-line build/test entry points |
 
-- **Zero-Footprint Portability (`./data/`):** Stores config, caches, and logs locally under `./data/` with atomic writes and corrupt-config quarantine (no registry writes or background services).
-- **Crash-Free Startup (2027 Fixes):** Removed legacy WCF/`DiagnosticUtility` serialization crashes and broken `<configSections>` entries in `.exe.config`.
-- **High-DPI & Quiet Artwork UI:** Per-monitor DPI scaling (`OnLoad` / `OnDpiChanged`), capped `ImageList` tile placeholders (`Loading...` / `No artwork`), mirror-aware icon downloads, and non-intrusive batch status lines.
-- **Safer Bulk & Commit Path:**
-  - Pending Steam buffer rollback when `SetAchievement` / `SetStatValue` / `StoreStats` fails.
-  - Pending non-protected checkbox edits preserved across filter changes.
-  - Explicit bulk-action status/log reporting (`Lock All` / `Invert All` / `Unlock All`).
-- **Protected Achievement Guard Intact:** Server/publisher-enforced achievements (e.g., *Ghost Recon Breakpoint*) are flagged as read-only (`protected: Steam-side`) and skipped cleanly without false "dead click" dialogs.
-- **Clean Distribution:** No bundled Valve/Steamworks redistributables (`steamclient.dll`, `steam_api*.dll`) or PDBs in release archives; verified with **98/98 offline tests**.
+Release outputs land in `upload\` (`SAM.Game.exe`, `SAM.Picker.exe`,
+`SAM.API.dll`, `SAM.Core.dll` and the `System.Resources.Extensions` runtime
+dependencies).
 
----
+## Build and test
 
-## Downloads & Checksums (v7.1.0)
+Requires a .NET SDK (tested with 10.0.405; any SDK that can target `net48` with
+the `Microsoft.NETFramework.ReferenceAssemblies.net48` package works) and
+Windows for running the WinForms apps.
 
-| Archive | Purpose | SHA-256 |
-| --- | --- | --- |
-| `SAM-2027.1-portable.zip` | Ready-to-run Windows x86 portable build | `6b8cdf271c04afc54d4650beab4b4842d8b116ab66f404ff96a742e4021571e4` |
-| `SAM-2027.1-source.zip` | Full source (`SAM.API`, `SAM.Core`, `SAM.Game`, `SAM.Picker`, `SAM.Tests`) | `5dfd48de85abd7475ef0ab1992fbd6e77667330a598199e5fd045ca2aeb31d2c` |
+```bat
+build.cmd
+test.cmd
+```
 
----
+Exact commands and prerequisites: [docs/BUILDING.md](docs/BUILDING.md) and
+[docs/TESTING.md](docs/TESTING.md).
 
-## Quick Start
+## Releases and licensing
 
-1. Open [**Releases → v7.1.0**](https://github.com/ModukaMondal/SAM-2027/releases/tag/v7.1.0) on the right.
-2. Download `SAM-2027.1-portable.zip` and verify its SHA-256 against `SHA256SUMS.txt`.
-3. Extract to a local folder, sign in to the **Steam** desktop client, and run `SAM.Picker.exe` (or `SAM.Game.exe <AppID>`).
+- **Inspired by and enhancing** `gibbed/SteamAchievementManager` (Rick / gibbed)
+- Upstream SAM code: Zlib — `LICENSE.txt` (Copyright (c) 2024 Rick / gibbed)
+- 2027 fork enhancements, tooling, scripts, packaging: MIT — `LICENSE-MIT`
+  (Copyright (c) 2026-2027 **Moduka Mondal**)
+- Combined mapping, icons and build-time packages: `THIRD_PARTY_NOTICES.md`
 
----
+No Valve or Steamworks binaries (`steamclient.dll`, `steam_api*.dll`, ...) are
+included in this source tree or in the release zips. SAM loads
+`steamclient.dll` at runtime from the local Steam installation.
 
-## Important Notes
+## Attribution
 
-- **Live Steam Required:** Client-side achievement/stat edits require Steam running and logged in; server-side/protected titles cannot be bypassed locally.
-- **Verification Scope:** Live mutation & rollback were verified on non-protected **Spacewar (App 480)**; stat-grid rollback, multi-monitor DPI visuals, and full CDN mirror sweeps remain manual/future checks.
-
----
-
-## Credits & Licensing
-
-- **Original Inspiration & Base Code:** [`gibbed/SteamAchievementManager`](https://github.com/gibbed/SteamAchievementManager) by Rick / gibbed — **Zlib License** (upstream notices preserved).
-- **2027 Enhancements, Tooling & Release Packaging:** **Moduka Mandal** — **MIT License** (`LICENSE-MIT` included inside both release archives).
+Most icons are from the [Fugue Icons](https://p.yusukekamiyamane.com/) set.
+Upstream project: [gibbed/SteamAchievementManager](https://github.com/gibbed/SteamAchievementManager).
